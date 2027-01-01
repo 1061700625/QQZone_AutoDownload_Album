@@ -275,17 +275,90 @@ class QQZonePictures:
         return path
 
     def Get_photo_lists(self, gtk=None, hostUin=None, uin=None):
-        param = {
+        base_param = {
             'g_tk': gtk or self.gtk,
             'hostUin': hostUin or (self.hostUin if self.hostUin else self.uin),
             'uin': uin or self.uin,
             'inCharset': 'utf-8',
             'outCharset': 'utf-8',
             'pageNumModeSort': '40',
-            'pageNumModeClass': '15'
+            'pageNumModeClass': '15',
+            'pageStart': 0,
         }
-        res = requests.get(self.url_list, headers=self.header, params=param)
+        res = requests.get(self.url_list, headers=self.header, params=base_param)
         Photo_lists_data = self.Clean_data(res.text)
+        if not isinstance(Photo_lists_data, dict) or Photo_lists_data.get('code') != 0:
+            return Photo_lists_data
+
+        data = Photo_lists_data.get('data') or {}
+        total_albums = int(data.get('albumsInUser') or 0)
+
+        # 按排序模式分页获取全部相册（接口单页上限通常为 30）
+        if isinstance(data.get('albumListModeSort'), list):
+            all_albums = list(data['albumListModeSort'])
+            seen_ids = {a.get('id') for a in all_albums if isinstance(a, dict) and a.get('id') is not None}
+            page_start = 0
+            next_start = data.get('nextPageStartModeSort')
+            while isinstance(next_start, int) and next_start > page_start and (total_albums <= 0 or next_start < total_albums):
+                page_start = next_start
+                page_param = dict(base_param, pageStart=page_start)
+                page_res = requests.get(self.url_list, headers=self.header, params=page_param)
+                page_data = (self.Clean_data(page_res.text) or {}).get('data') or {}
+                page_albums = page_data.get('albumListModeSort') or []
+                added = 0
+                for album in page_albums:
+                    aid = album.get('id') if isinstance(album, dict) else None
+                    if aid is not None and aid in seen_ids:
+                        continue
+                    if aid is not None:
+                        seen_ids.add(aid)
+                    all_albums.append(album)
+                    added += 1
+                if added == 0:
+                    break
+                next_start = page_data.get('nextPageStartModeSort')
+            data['albumListModeSort'] = all_albums
+            return Photo_lists_data
+
+        # 按分类模式分页获取全部相册
+        if isinstance(data.get('albumListModeClass'), list):
+            class_list = list(data['albumListModeClass'])
+            seen_ids = {
+                a.get('id')
+                for item in class_list if isinstance(item, dict)
+                for a in (item.get('albumList') or [])
+                if isinstance(a, dict) and a.get('id') is not None
+            }
+            page_start = 0
+            next_start = data.get('nextPageStartModeClass')
+            while isinstance(next_start, int) and next_start > page_start and (total_albums <= 0 or next_start < total_albums):
+                page_start = next_start
+                page_param = dict(base_param, pageStart=page_start)
+                page_res = requests.get(self.url_list, headers=self.header, params=page_param)
+                page_data = (self.Clean_data(page_res.text) or {}).get('data') or {}
+                page_classes = page_data.get('albumListModeClass') or []
+                added = 0
+                for item in page_classes:
+                    if not isinstance(item, dict):
+                        continue
+                    fresh = []
+                    for album in (item.get('albumList') or []):
+                        aid = album.get('id') if isinstance(album, dict) else None
+                        if aid is not None and aid in seen_ids:
+                            continue
+                        if aid is not None:
+                            seen_ids.add(aid)
+                        fresh.append(album)
+                        added += 1
+                    if fresh:
+                        new_item = dict(item)
+                        new_item['albumList'] = fresh
+                        class_list.append(new_item)
+                if added == 0:
+                    break
+                next_start = page_data.get('nextPageStartModeClass')
+            data['albumListModeClass'] = class_list
+
         return Photo_lists_data
 
     def Get_photos(self, list_id, num, start=0):
